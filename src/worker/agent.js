@@ -248,7 +248,7 @@ async function handleApi(request, env, url) {
       env.DB.prepare('SELECT ts, ok, status, ms, error FROM checks WHERE site = ? ORDER BY ts DESC LIMIT 96').bind(site).all(),
       env.DB.prepare('SELECT origin, source, first_seen, last_seen, hits, approved FROM script_origins WHERE site = ? ORDER BY approved, first_seen DESC').bind(site).all(),
       env.DB.prepare('SELECT directive, blocked, count, last_seen, sample FROM csp_reports WHERE site = ? ORDER BY count DESC LIMIT 50').bind(site).all(),
-      env.DB.prepare('SELECT id, ts, kind, message, acked FROM alerts WHERE site = ? ORDER BY ts DESC LIMIT 50').bind(site).all()
+      env.DB.prepare('SELECT id, ts, kind, message, acked FROM alerts WHERE site = ? ORDER BY ts DESC, id DESC LIMIT 50').bind(site).all()
     ])
     return json({
       checks: checks.results.map((r) => ({ ts: r.ts, ok: r.ok === 1, status: r.status, ms: r.ms, error: r.error || undefined })),
