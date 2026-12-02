@@ -9,7 +9,8 @@ const PERMISSIONS: [string, string, string][] = [
   ['Zone', 'Zone Settings', 'Edit'],
   ['Zone', 'Transform Rules', 'Edit'],
   ['Zone', 'Zone WAF', 'Edit'],
-  ['Zone', 'Bot Management', 'Edit']
+  ['Zone', 'Bot Management', 'Edit'],
+  ['Zone', 'Workers Routes', 'Edit']
 ]
 
 export default function CloudflarePage({ onChanged }: { onChanged: () => void }): React.JSX.Element {
@@ -18,6 +19,8 @@ export default function CloudflarePage({ onChanged }: { onChanged: () => void })
   const [accountId, setAccountId] = useState('')
   const [webhook, setWebhook] = useState('')
   const [copyKeys, setCopyKeys] = useState(true)
+  const [allZones, setAllZones] = useState(false)
+  const [injectGuard, setInjectGuard] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<DeployResult | null>(null)
@@ -26,6 +29,8 @@ export default function CloudflarePage({ onChanged }: { onChanged: () => void })
     const s = await window.sitewarden.cfStatus()
     setSt(s)
     setAccountId(s.accountId ?? s.accounts[0]?.id ?? '')
+    setAllZones(s.allZones)
+    setInjectGuard(s.injectGuard)
   }
   useEffect(() => {
     void load()
@@ -54,7 +59,7 @@ export default function CloudflarePage({ onChanged }: { onChanged: () => void })
   const deploy = (): Promise<void> =>
     run(async () => {
       setResult(null)
-      const r = await window.sitewarden.cfDeploy({ accountId, alertWebhook: webhook || undefined, copyKeys })
+      const r = await window.sitewarden.cfDeploy({ accountId, alertWebhook: webhook || undefined, copyKeys, allZones, injectGuard })
       setWebhook('')
       setResult(r)
       await load()
@@ -182,6 +187,23 @@ export default function CloudflarePage({ onChanged }: { onChanged: () => void })
               <input type="checkbox" checked={copyKeys} onChange={(e) => setCopyKeys(e.target.checked)} />
               Copy my Safe Browsing and URLhaus keys into the Worker (stored as encrypted Worker secrets in my account)
             </label>
+            <label className="check">
+              <input type="checkbox" checked={allZones} onChange={(e) => setAllZones(e.target.checked)} />
+              Cover every domain in this Cloudflare account. Each active zone is added as a site (ownership is proven by the zone being active in
+              your account), monitored by the agent and scanned by the Oracle VM. New zones are picked up on each redeploy.
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={injectGuard} onChange={(e) => setInjectGuard(e.target.checked)} />
+              Add the guard script to every covered site automatically, so you don't have to edit your pages. This adds Worker routes for each site
+              (<code>site/*</code> and <code>www.site/*</code>) that pass requests through and insert the script into HTML pages.
+            </label>
+            {injectGuard && (
+              <div className="notice-warn small">
+                With routes, every request to those sites (pages, images, scripts) runs the Worker and counts toward the free plan's 100,000 requests a
+                day. The routes are set to fail open: if the limit runs out, sites are served normally without the guard. Busy sites may need Workers
+                Paid. A site's Content-Security-Policy must allow scripts from your workers.dev address. Needs the Workers Routes permission.
+              </div>
+            )}
           </div>
           <div className="row">
             <button onClick={deploy} disabled={busy || !accountId}>
@@ -193,7 +215,10 @@ export default function CloudflarePage({ onChanged }: { onChanged: () => void })
               </button>
             )}
           </div>
-          <p className="small muted">Redeploy after you add or verify a domain so the agent covers it.</p>
+          <p className="small muted">
+            When you verify a new domain, SiteWarden redeploys the agent for you and asks the Oracle VM to scan all your sites.
+            {st.injectGuard && ' Guard script injection via Worker routes is on.'}
+          </p>
           {result && (
             <ul className="steps small">
               {result.steps.map((s) => (

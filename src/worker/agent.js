@@ -4,9 +4,11 @@
 // - /r/csp: CSP violation reports (report-uri and Reporting API formats)
 // - /api/*: read by the desktop app with the AGENT_TOKEN bearer token
 // - /api/vm/*: mailbox for the optional Oracle VM scan agent (VM_TOKEN can only read config and post results)
-// Env: DB (D1), AGENT_TOKEN, SITES (JSON array), GUARD_SAMPLE, SB_KEY?, URLHAUS_KEY?, ALERT_WEBHOOK?, VM_TOKEN?
+// - optional Worker routes (INJECT_GUARD=1): on a site's own hostname, passes requests through to the origin and adds
+//   the guard script to HTML pages, so the site owner doesn't have to edit their pages
+// Env: DB (D1), AGENT_TOKEN, SITES (JSON array), GUARD_SAMPLE, SB_KEY?, URLHAUS_KEY?, ALERT_WEBHOOK?, VM_TOKEN?, INJECT_GUARD?, WORKER_HOST?
 
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const GUARD_SOURCE = __GUARD_SOURCE__
 const MAX_BODY = 64 * 1024
 const MAX_VM_BODY = 3.2 * 1024 * 1024
@@ -246,7 +248,7 @@ async function handleApi(request, env, url) {
       env.DB.prepare('SELECT ts, ok, status, ms, error FROM checks WHERE site = ? ORDER BY ts DESC LIMIT 96').bind(site).all(),
       env.DB.prepare('SELECT origin, source, first_seen, last_seen, hits, approved FROM script_origins WHERE site = ? ORDER BY approved, first_seen DESC').bind(site).all(),
       env.DB.prepare('SELECT directive, blocked, count, last_seen, sample FROM csp_reports WHERE site = ? ORDER BY count DESC LIMIT 50').bind(site).all(),
-      env.DB.prepare('SELECT id, ts, kind, message, acked FROM alerts WHERE site = ? ORDER BY ts DESC LIMIT 50').bind(site).all()
+      env.DB.prepare('SELECT id, ts, kind, message, acked FROM alerts WHERE site = ? ORDER BY ts DESC, id DESC LIMIT 50').bind(site).all()
     ])
     return json({
       checks: checks.results.map((r) => ({ ts: r.ts, ok: r.ok === 1, status: r.status, ms: r.ms, error: r.error || undefined })),
@@ -506,9 +508,41 @@ async function prune(env) {
   ])
 }
 
+// ---------- guard injection on the site's own hostname (Worker routes) ----------
+
+function isAgentHost(env, host) {
+  return host === env.WORKER_HOST || (!env.WORKER_HOST && host.endsWith('.workers.dev'))
+}
+
+async function injectGuard(request, env, ctx) {
+  // Never break the site: any exception in here falls back to the origin response.
+  ctx.passThroughOnException()
+  const res = await fetch(request)
+  const site = siteFor(env, new URL(request.url).hostname)
+  const type = res.headers.get('content-type') || ''
+  if (!site || !env.WORKER_HOST || request.method !== 'GET' || res.status !== 200 || !type.includes('text/html')) return res
+  const src = 'https://' + env.WORKER_HOST + '/guard.js?site=' + encodeURIComponent(site)
+  let present = false
+  return new HTMLRewriter()
+    .on('script[src]', {
+      element(e) {
+        if ((e.getAttribute('src') || '').includes('/guard.js?site=')) present = true
+      }
+    })
+    .on('head', {
+      element(e) {
+        e.onEndTag((end) => {
+          if (!present) end.before('<script src="' + src + '" async></script>', { html: true })
+        })
+      }
+    })
+    .transform(res)
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
+    if (env.INJECT_GUARD === '1' && !isAgentHost(env, url.hostname)) return injectGuard(request, env, ctx)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
     if (url.pathname === '/guard.js' && request.method === 'GET') {
       const sample = Math.min(1, Math.max(0, Number(env.GUARD_SAMPLE || '0.1')))

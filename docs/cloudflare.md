@@ -15,6 +15,7 @@ In Cloudflare go to **My Profile › API Tokens › Create Token › Create Cust
 | Zone | Transform Rules | Edit | security-header and CSP rules |
 | Zone | Zone WAF | Edit | login rate limit |
 | Zone | Bot Management | Edit | Bot Fight Mode |
+| Zone | Workers Routes | Edit | optional automatic guard injection |
 
 You can limit **Zone Resources** to the sites you add to SiteWarden. If a permission is missing, only the features that need it are disabled. Paste the token on the **Cloudflare** page and click **Connect**.
 
@@ -48,7 +49,13 @@ Every 30 minutes the agent:
 
 Optional alerts go to a Slack or Discord incoming webhook. Data is kept for 30 days (checks, CSP reports) or 90 days (alerts). Everything fits the free plan (100,000 Worker requests a day).
 
-**Redeploy after adding or verifying a domain** so the agent covers it.
+When you verify a new domain, SiteWarden redeploys the agent for you so it covers the new site, and (if the Oracle agent is set up) queues a VM scan of **every** covered site.
+
+### Cover every domain in the account
+
+Tick **Cover every domain in this Cloudflare account** before deploying. Each **active** zone in the account is added to SiteWarden as a site, verified by being active in your account (pending zones don't count, since anyone can add a domain as pending). They're all monitored by the agent and scanned by the Oracle VM. New zones are picked up on each redeploy. This needs Zone › Zone › Read for all zones in the account.
+
+A domain inside an active zone (for example `shop.example.com`) can also be verified on its own with the Verify button, without a TXT record or meta tag.
 
 ## 4. Browser guard (optional)
 
@@ -58,7 +65,9 @@ The Protection tab gives you one line to add to every page:
 <script src="https://sitewarden-agent.<sub>.workers.dev/guard.js?site=example.com" async></script>
 ```
 
-It watches which scripts actually run in visitors' browsers, including ones injected at runtime by tag managers, plugins or attackers. It samples 10% of page views and reports only script URLs without query strings, plus CSP violations. It never sends cookies, form data or personal information. New scripts appear on the Protection tab, where you approve the ones you expect.
+Or tick **Add the guard script to every covered site automatically** on the Cloudflare page. SiteWarden then adds Worker routes `site/*` and `www.site/*` for each covered site that's a zone in the account. The Worker passes each request through to your server unchanged and adds the guard tag to the `<head>` of HTML pages (skipping pages that already have it). Routes set up by other Workers are left alone, and SiteWarden's routes are removed when you untick the option or remove the agent. With routes, **every** request to those sites (pages, images, scripts) runs the Worker and counts toward the free plan's 100,000 requests a day. The routes are set to fail open: once the daily limit runs out, sites are served normally without the guard until it resets. Busy sites may need Workers Paid.
+
+The guard watches which scripts actually run in visitors' browsers, including ones injected at runtime by tag managers, plugins or attackers. It samples 10% of page views and reports only script URLs without query strings, plus CSP violations. It never sends cookies, form data or personal information. New scripts appear on the Protection tab, where you approve the ones you expect.
 
 ### If your site has a Content-Security-Policy
 
