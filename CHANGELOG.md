@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 (2026-12-02)
+
+### Added
+- Verifying a domain for the first time redeploys the Cloudflare agent automatically and queues an Oracle VM scan of every covered site, not just the new one.
+- "Scan all sites now" on the Oracle agent page.
+- Cloudflare agent option to cover every domain in the account: each active zone is added as a site (verified by being active in the account), monitored, and scanned by the VM. New zones are picked up on each redeploy.
+- Optional guard-script injection through Worker routes (`site/*`, `www.site/*`, fail open), so sites don't need a manual `<script>` tag. Routes are removed when the option is turned off or the agent is removed.
+- Domains that are active zones in the connected Cloudflare account can be verified without a TXT record or meta tag.
+
+### Changed
+- "Scan now" on the VM redeploys the agent first if the domain isn't covered yet, instead of asking you to.
+- The API token needs Zone > Workers Routes > Edit for guard injection.
+
 ## 0.2.0 (2026-11-26)
 
 ### Added
