@@ -29,7 +29,7 @@ Runs the deep scanners (Nuclei and the ZAP baseline) on a schedule from a free *
    - **Advanced options › Management › Initialization script:** paste the cloud-init.
 4. Click **Create**. After about 5 minutes the status turns **online**. The first scan starts within 10 minutes and takes 15–30 minutes per site.
 
-On a verified domain's Scan tab, **Scan on Oracle VM** queues an immediate scan.
+On a verified domain's Scan tab, **Scan on Oracle VM** queues an immediate scan. **Scan all sites now** on the Oracle agent page queues every covered site, and verifying a new domain does the same automatically. The VM works through the queue one site at a time.
 
 ## What cloud-init installs
 

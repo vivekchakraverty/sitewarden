@@ -150,7 +150,31 @@ export default function OraclePage({ onOpenCloudflare }: { onOpenCloudflare: () 
               {busy ? 'Setting up…' : st.tokenCreated ? 'Update the Cloudflare agent' : 'Set up the VM agent'}
             </button>
           ) : null}
-          <p className="small muted">Scans cover the domains your Cloudflare agent covers: {st.sites.join(', ') || 'none'}.</p>
+          {st.tokenCreated && !st.needsRedeploy && st.sites.length > 0 && (
+            <div className="row">
+              <button
+                className="ghost"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const r = await window.sitewarden.vmScanAll()
+                    const n = r.queued.length + r.alreadyQueued.length
+                    setSt(await window.sitewarden.vmStatus())
+                    setMsg(
+                      `Queued ${n} site(s) for the VM` +
+                        (r.alreadyQueued.length ? ` (${r.alreadyQueued.length} were already waiting)` : '') +
+                        '. It scans them one after another; each takes 15–30 minutes.'
+                    )
+                  })
+                }
+              >
+                Scan all sites now
+              </button>
+            </div>
+          )}
+          <p className="small muted">
+            Scans cover every site your Cloudflare agent covers: {st.sites.join(', ') || 'none'}. Verifying a new domain queues a scan of all of them.
+          </p>
         </section>
       )}
 

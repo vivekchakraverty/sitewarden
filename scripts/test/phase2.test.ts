@@ -60,6 +60,46 @@ async function main() {
     assert.equal((await (await call('/api/ping', { headers: auth })).json()).ok, true)
   })
 
+  await t('guard injection: site hostnames pass through with guard.js added to HTML; agent host unaffected', async () => {
+    const saved = globalThis.fetch
+    ;(globalThis as any).HTMLRewriter = class {
+      hs: [string, any][] = []
+      on(sel: string, h: any) { this.hs.push([sel, h]); return this }
+      transform(res: Response) {
+        const hs = this.hs
+        const body = (async () => {
+          const page = await res.text(); let tail = ''
+          for (const m of page.matchAll(/<script[^>]*src="([^"]*)"/g)) hs.filter((h) => h[0] === 'script[src]').forEach((h) => h[1].element({ getAttribute: () => m[1] }))
+          hs.filter((h) => h[0] === 'head').forEach((h) => h[1].element({ onEndTag: (cb: any) => cb({ before: (x: string) => { tail += x } }) }))
+          return page.replace('</head>', tail + '</head>')
+        })()
+        return new Response(new ReadableStream({ async start(c) { c.enqueue(new TextEncoder().encode(await body)); c.close() } }), { status: res.status, headers: res.headers })
+      }
+    }
+    globalThis.fetch = (async (input: any) => {
+      const u = new URL(input instanceof Request ? input.url : String(input))
+      if (u.pathname === '/logo.png') return new Response('PNG', { headers: { 'content-type': 'image/png' } })
+      if (u.pathname === '/has-guard') return new Response('<html><head><script src="https://x.workers.dev/guard.js?site=mysite.com"></script></head></html>', { headers: { 'content-type': 'text/html' } })
+      return new Response('<html><head><title>x</title></head><body>hi</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    }) as typeof fetch
+    const ienv = { ...env, INJECT_GUARD: '1', WORKER_HOST: 'agent.example.workers.dev' }
+    const ictx = { ...ctx, passThroughOnException: () => undefined }
+    const get = (u: string, init: RequestInit = {}) => worker.fetch(new Request(u, init), ienv, ictx)
+    try {
+      const page = await (await get('https://www.mysite.com/about')).text()
+      assert.ok(page.includes('<script src="https://agent.example.workers.dev/guard.js?site=mysite.com" async></script></head>'), page)
+      assert.equal(await (await get('https://mysite.com/logo.png')).text(), 'PNG')
+      const twice = await (await get('https://mysite.com/has-guard')).text()
+      assert.equal(twice.match(/guard\.js/g)!.length, 1, 'no second copy when the page already has it')
+      assert.ok(!(await (await get('https://unknown.example/')).text()).includes('guard.js'), 'unknown hosts pass through untouched')
+      assert.equal((await get('https://mysite.com/api/ping')).status, 200, 'site paths go to the origin, not the agent API')
+      assert.equal((await get('https://agent.example.workers.dev/api/ping')).status, 401, 'agent host still serves the API')
+    } finally {
+      globalThis.fetch = saved
+      delete (globalThis as any).HTMLRewriter
+    }
+  })
+
   const realFetch = globalThis.fetch
   let html = '<html><script src="https://cdn.jsdelivr.net/npm/a@1/a.js"></script><script src="/local.js"></script></html>'
   globalThis.fetch = (async (input: any) => {
@@ -135,6 +175,13 @@ async function main() {
   let siteCsp = ''
   let siteHtml = '<html></html>'
   const settings: Record<string, unknown> = { min_tls_version: '1.0', always_use_https: 'off' }
+  const accountZones = [
+    { id: 'z1', name: 'mysite.com', status: 'active', plan: { name: 'Free Website' } },
+    { id: 'z2', name: 'other.org', status: 'active', plan: { name: 'Free Website' } },
+    { id: 'z3', name: 'pendingzone.invalid', status: 'pending', plan: { name: 'Free Website' } }
+  ]
+  const routes: Record<string, any[]> = { z2: [{ id: 'theirs', pattern: 'other.org/api/*', script: 'someone-else' }] }
+  let routeSeq = 0
   globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
     const url = new URL(String(input)); const method = init.method ?? 'GET'
     const path = url.pathname.replace('/client/v4', '')
@@ -152,7 +199,15 @@ async function main() {
     if (path.endsWith('/d1/database') && method === 'POST') return ok({ uuid: 'db-uuid' })
     if (path.endsWith('/workers/subdomain')) return ok({ subdomain: 'me' })
     if (path.includes('/workers/scripts/')) return ok({})
-    if (path === '/zones') return ok(url.searchParams.get('name') === 'mysite.com' ? [{ id: 'z1', name: 'mysite.com', plan: { name: 'Free Website' } }] : [])
+    if (path === '/zones' && url.searchParams.get('status') === 'active') return ok(accountZones)
+    if (path === '/zones') return ok(accountZones.filter((z) => z.name === url.searchParams.get('name')))
+    const wr = path.match(/^\/zones\/(\w+)\/workers\/routes(?:\/(\w+))?$/)
+    if (wr) {
+      const list = (routes[wr[1]] ??= [])
+      if (method === 'POST') { list.push({ id: 'rt' + ++routeSeq, ...body }); return ok(list[list.length - 1]) }
+      if (method === 'DELETE') { routes[wr[1]] = list.filter((r) => r.id !== wr[2]); return ok({ id: wr[2] }) }
+      return ok(list)
+    }
     const sm = path.match(/^\/zones\/z1\/settings\/(\w+)$/)
     if (sm) { if (method === 'PATCH') settings[sm[1]] = body.value; return ok({ value: settings[sm[1]] ?? 'off' }) }
     if (path === '/zones/z1/bot_management') return ok({ fight_mode: false })
@@ -180,7 +235,9 @@ async function main() {
     const meta = JSON.parse(await (up.form!.get('metadata') as Blob).text())
     assert.equal(meta.main_module, 'agent.js')
     const names = meta.bindings.map((b: any) => b.name).sort()
-    assert.deepEqual(names, ['AGENT_TOKEN', 'ALERT_WEBHOOK', 'DB', 'GUARD_SAMPLE', 'SB_KEY', 'SITES'])
+    assert.deepEqual(names, ['AGENT_TOKEN', 'ALERT_WEBHOOK', 'DB', 'GUARD_SAMPLE', 'INJECT_GUARD', 'SB_KEY', 'SITES', 'WORKER_HOST'])
+    assert.equal(meta.bindings.find((b: any) => b.name === 'INJECT_GUARD').text, '0')
+    assert.equal(meta.bindings.find((b: any) => b.name === 'WORKER_HOST').text, 'sitewarden-agent.me.workers.dev')
     assert.equal(meta.bindings.find((b: any) => b.name === 'DB').id, 'db-uuid')
     const code = await (up.form!.get('agent.js') as Blob).text(); assert.ok(!code.includes('__GUARD_SOURCE__'))
     assert.ok(calls.some((c) => c.path.endsWith('/schedules') && c.body[0].cron === '*/30 * * * *'))
@@ -210,6 +267,38 @@ async function main() {
   await t('refuses hardening on unverified domains', async () => {
     store.upsertDomain({ ...store.domain('d1')!, id: 'd2', host: 'notmine.com', verified: false, verificationToken: 'x' })
     const h = await hard.hardening('d2'); assert.ok(h.error?.includes('Verify'))
+  })
+  await t('every-zone deploy adds all active zones as verified sites and injects guard routes', async () => {
+    const before = calls.length
+    const r = await deploy.deploy({ accountId: 'acc1', copyKeys: false, allZones: true, injectGuard: true })
+    assert.deepEqual([...r.sites].sort(), ['mysite.com', 'other.org'])
+    const other = store.domains().find((d) => d.host === 'other.org')!
+    assert.equal(other.verified, true); assert.equal(other.verifiedBy, 'cloudflare')
+    assert.ok(!store.domains().some((d) => d.host === 'pendingzone.invalid'), 'pending zones are not imported')
+    assert.ok(calls.slice(before).some((c) => c.path.startsWith('/zones?') && c.path.includes('account.id=acc1')))
+    const ours = (z: string) => routes[z].filter((x) => x.script === 'sitewarden-agent').map((x) => x.pattern).sort()
+    assert.deepEqual(ours('z1'), ['mysite.com/*', 'www.mysite.com/*'])
+    assert.deepEqual(ours('z2'), ['other.org/*', 'www.other.org/*'])
+    assert.ok(routes.z1.every((x) => x.request_limit_fail_open === true))
+    assert.ok(routes.z2.some((x) => x.id === 'theirs'), "other Workers' routes are left alone")
+    const up = calls.slice(before).find((c) => c.method === 'PUT' && c.path === '/accounts/acc1/workers/scripts/sitewarden-agent')!
+    const meta = JSON.parse(await (up.form!.get('metadata') as Blob).text())
+    assert.equal(meta.bindings.find((b: any) => b.name === 'INJECT_GUARD').text, '1')
+    const st = await deploy.status(); assert.equal(st.allZones, true); assert.equal(st.injectGuard, true)
+    // A plain redeploy keeps both options; turning injection off removes only our routes.
+    await deploy.redeploy()
+    assert.deepEqual(ours('z1'), ['mysite.com/*', 'www.mysite.com/*'])
+    await deploy.deploy({ accountId: 'acc1', copyKeys: false, injectGuard: false })
+    assert.deepEqual(ours('z1'), []); assert.deepEqual(ours('z2'), [])
+    assert.ok(routes.z2.some((x) => x.id === 'theirs'))
+  })
+  await t('a domain inside an active Cloudflare zone verifies through the account; pending zones do not', async () => {
+    const { addDomain, verifyDomain } = await import('../../src/main/domains')
+    const shop = addDomain('shop.mysite.com')
+    const r = await verifyDomain(shop.id)
+    assert.equal(r.ok, true); assert.equal(r.method, 'cloudflare'); assert.equal(store.domain(shop.id)!.verifiedBy, 'cloudflare')
+    const pend = addDomain('pendingzone.invalid')
+    assert.equal((await verifyDomain(pend.id)).ok, false)
   })
   // ---------- CSP helper ----------
   console.log('csp helper')

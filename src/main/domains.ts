@@ -6,6 +6,7 @@ import { isIP } from 'net'
 import type { Domain, VerifyOutcome } from '../shared/types'
 import { store } from './store'
 import { get } from './http'
+import { zoneVisible } from './cloudflare/zones'
 
 export const TXT_PREFIX = 'sitewarden-verification='
 export const META_NAME = 'sitewarden-verification'
@@ -81,19 +82,21 @@ async function checkMeta(d: Domain): Promise<boolean> {
 export async function verifyDomain(id: string): Promise<VerifyOutcome> {
   const d = store.domain(id)
   if (!d) return { ok: false, message: 'Domain not found.' }
-  let method: 'dns' | 'meta' | undefined
+  let method: 'dns' | 'meta' | 'cloudflare' | undefined
   if (await checkDns(d)) method = 'dns'
   else if (await checkMeta(d)) method = 'meta'
+  else if (await zoneVisible(d.host)) method = 'cloudflare'
 
   if (method) {
     store.upsertDomain({ ...d, verified: true, verifiedAt: new Date().toISOString(), verifiedBy: method })
-    return { ok: true, method, message: `Verified via ${method === 'dns' ? 'DNS TXT record' : 'meta tag'}.` }
+    const how = method === 'dns' ? 'DNS TXT record' : method === 'meta' ? 'meta tag' : 'your Cloudflare account (the zone is active there)'
+    return { ok: true, method, message: `Verified via ${how}.` }
   }
   store.upsertDomain({ ...d, verified: false, verifiedAt: undefined, verifiedBy: undefined })
   return {
     ok: false,
     message:
-      'Neither the DNS TXT record nor the meta tag was found. DNS changes can take a few minutes to appear; try again shortly.'
+      'Neither the DNS TXT record nor the meta tag was found, and the domain is not an active zone in your connected Cloudflare account. DNS changes can take a few minutes to appear; try again shortly.'
   }
 }
 
@@ -108,4 +111,12 @@ export async function assertVerified(id: string): Promise<Domain> {
     if (!r.ok) throw new Error(`Ownership of ${d.host} could not be re-confirmed: ${r.message}`)
   }
   return store.domain(id)!
+}
+
+/** Adds host (if new) and marks it verified through the user's Cloudflare account. Returns true if it was not verified before. */
+export function markVerifiedByCloudflare(host: string): boolean {
+  const d = addDomain(host)
+  if (d.verified) return false
+  store.upsertDomain({ ...d, verified: true, verifiedAt: new Date().toISOString(), verifiedBy: 'cloudflare' })
+  return true
 }

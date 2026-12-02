@@ -13,7 +13,7 @@ import { cancelScan, runScan } from './scanners'
 import * as tools from './tools/manager'
 import { autoSetupState, runAutoSetup, stopAutoSetup } from './tools/autosetup'
 import * as vm from './oracle/vm'
-import { clearKey, encryptionAvailable, listKeys, setKey } from './secrets'
+import { clearKey, encryptionAvailable, getKey, listKeys, setKey } from './secrets'
 import { store } from './store'
 
 let win: BrowserWindow | null = null
@@ -64,7 +64,14 @@ function registerIpc(): void {
   ipcMain.handle('domains:list', () => store.domains())
   ipcMain.handle('domains:add', (_e, input: unknown) => addDomain(asString(input, 300)))
   ipcMain.handle('domains:remove', (_e, id: unknown) => store.removeDomain(asString(id, 64)))
-  ipcMain.handle('domains:verify', (_e, id: unknown) => verifyDomain(asString(id, 64)))
+  ipcMain.handle('domains:verify', async (_e, id: unknown) => {
+    const domainId = asString(id, 64)
+    const wasVerified = Boolean(store.domain(domainId)?.verified)
+    const r = await verifyDomain(domainId)
+    // First verification: cover the new site and scan every property from the Oracle VM.
+    if (r.ok && !wasVerified) r.followUp = await vm.onFirstVerified()
+    return r
+  })
 
   ipcMain.handle('keys:list', () => listKeys())
   ipcMain.handle('keys:set', (_e, name: unknown, value: unknown) => setKey(asKeyName(name), asString(value)))
@@ -136,13 +143,27 @@ function registerIpc(): void {
   ipcMain.handle('cf:status', () => cfStatus())
   ipcMain.handle('cf:connect', (_e, t: unknown) => cfConnect(asString(t, 200)))
   ipcMain.handle('cf:disconnect', () => cfDisconnect())
-  ipcMain.handle('cf:deploy', (_e, o: unknown) => {
+  ipcMain.handle('cf:deploy', async (_e, o: unknown) => {
     const opts = (o ?? {}) as Partial<DeployOptions>
-    return cfDeploy({
+    const before = new Set(store.domains().filter((d) => d.verified).map((d) => d.host))
+    const r = await cfDeploy({
       accountId: asString(opts.accountId, 64),
       alertWebhook: opts.alertWebhook === undefined ? undefined : asString(opts.alertWebhook, 1000),
-      copyKeys: opts.copyKeys === true
+      copyKeys: opts.copyKeys === true,
+      allZones: typeof opts.allZones === 'boolean' ? opts.allZones : undefined,
+      injectGuard: typeof opts.injectGuard === 'boolean' ? opts.injectGuard : undefined
     })
+    // Zones imported by "every zone" count as first verifications: have the Oracle VM scan everything.
+    const added = r.sites.filter((h) => !before.has(h))
+    if (added.length && getKey('vmToken')) {
+      try {
+        const q = await vm.scanAll()
+        r.steps.push(`Oracle VM scan queued for all ${q.queued.length + q.alreadyQueued.length} site(s)`)
+      } catch (e) {
+        r.steps.push(`Could not queue Oracle VM scans: ${(e as Error).message}`)
+      }
+    }
+    return r
   })
   ipcMain.handle('cf:removeAgent', () => removeAgent())
   ipcMain.handle('cf:hardening', (_e, id: unknown) => hardening(asString(id, 64)))
@@ -181,6 +202,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('vm:rotateToken', () => vm.rotateToken())
   ipcMain.handle('vm:scanNow', (_e, id: unknown) => vm.scanNow(asString(id, 64)))
+  ipcMain.handle('vm:scanAll', () => vm.scanAll())
   ipcMain.handle('vm:saveSettings', (_e, s: unknown) => vm.saveSettings((s ?? {}) as VmSettings))
   ipcMain.handle('vm:import', () => vm.importResults())
 
