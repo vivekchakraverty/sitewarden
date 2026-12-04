@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Oracle agent (0.5.0): Nuclei templates are actually downloaded. `nuclei -ut -duc` silently skipped the download, so every VM scan failed with "no templates provided for scan". The agent now checks that templates exist, retries every run until they do, and only then marks the daily update done.
+- A VM scan where Nuclei or ZAP failed shows **scan incomplete** instead of **no high issues**, and the scan history says the result is incomplete.
+- When the VM keeps polling with a token the Worker rejects, the Oracle page says **token rejected** with the fix (rotate the token and run `set-token` on the VM) instead of just **offline**.
+- The VM heartbeat reports how many Nuclei templates are installed, and the Oracle page warns when there are none.
+
 ## 0.3.0 (2026-12-02)
 
 ### Added

@@ -301,11 +301,37 @@ function countHigh(nuclei, zap) {
   return n
 }
 
+/**
+ * Remembers that a VM agent is still polling but with a token the Worker no longer accepts (typically after the
+ * token was rotated or the Worker redeployed with a different one), so the desktop can say so instead of just "offline".
+ * Only for requests that carry a bearer token and the agent's User-Agent; written at most every 5 minutes.
+ */
+async function noteRejectedVm(env, request) {
+  const ua = request.headers.get('user-agent') || ''
+  if (!ua.startsWith('SiteWarden-VM-Agent/') || !(request.headers.get('authorization') || '').startsWith('Bearer ')) return
+  let prev = null
+  try {
+    prev = JSON.parse((await getState(env, 'vm:rejected')) || 'null')
+  } catch {
+    prev = null
+  }
+  const t = Date.now()
+  const prevTs = prev ? new Date(prev.ts).getTime() : 0
+  if (t - prevTs < 5 * 60_000) return
+  const since = prev && t - prevTs < 60 * 60_000 ? prev.since : now()
+  await setState(env, 'vm:rejected', JSON.stringify({ since, ts: now(), agentVersion: clip(ua.slice('SiteWarden-VM-Agent/'.length).split(' ')[0], 20) }))
+}
+
 async function handleVm(request, env, ctx, url) {
   const path = url.pathname
   // --- called by the VM ---
   if (path === '/api/vm/config' || path === '/api/vm/heartbeat' || path === '/api/vm/result') {
-    if (!bearerMatches(request, env.VM_TOKEN)) return json({ error: 'unauthorized' }, 401)
+    if (!bearerMatches(request, env.VM_TOKEN)) {
+      const p = noteRejectedVm(env, request).catch(() => undefined)
+      if (ctx) ctx.waitUntil(p)
+      else await p
+      return json({ error: 'unauthorized' }, 401)
+    }
     if (path === '/api/vm/config' && request.method === 'GET') {
       const cutoff = new Date(Date.now() - 24 * 3600_000).toISOString()
       await env.DB.prepare('UPDATE vm_jobs SET done_at = ? WHERE done_at IS NULL AND requested_at < ?').bind('expired', cutoff).run()
@@ -314,8 +340,10 @@ async function handleVm(request, env, ctx, url) {
     }
     if (path === '/api/vm/heartbeat' && request.method === 'POST') {
       const b = (await readBody(request)) || {}
-      const hb = { ts: now(), hostname: clip(b.hostname, 100), agentVersion: clip(b.agentVersion, 20), diskFreeGb: Number(b.diskFreeGb) || null, state: clip(b.state, 20), site: clip(b.site, 255) }
+      const templates = Number.isFinite(Number(b.nucleiTemplates)) && b.nucleiTemplates !== null ? Math.max(0, Math.round(Number(b.nucleiTemplates))) : null
+      const hb = { ts: now(), hostname: clip(b.hostname, 100), agentVersion: clip(b.agentVersion, 20), diskFreeGb: Number(b.diskFreeGb) || null, state: clip(b.state, 20), site: clip(b.site, 255), nucleiTemplates: templates }
       await setState(env, 'vm:heartbeat', JSON.stringify(hb))
+      await env.DB.prepare('DELETE FROM state WHERE k = ?').bind('vm:rejected').run()
       return json({ ok: true })
     }
     if (path === '/api/vm/result' && request.method === 'POST') {
@@ -340,14 +368,16 @@ async function handleVm(request, env, ctx, url) {
   // --- called by the desktop app ---
   if (!authorized(request, env)) return json({ error: 'unauthorized' }, 401)
   if (path === '/api/vm/status' && request.method === 'GET') {
-    const [hb, jobs, latest] = await Promise.all([
+    const [hb, rejected, jobs, latest] = await Promise.all([
       getState(env, 'vm:heartbeat'),
+      getState(env, 'vm:rejected'),
       env.DB.prepare('SELECT id, site, requested_at FROM vm_jobs WHERE done_at IS NULL ORDER BY id').all(),
       env.DB.prepare('SELECT id, site, finished_at, errors, high FROM vm_results WHERE id IN (SELECT MAX(id) FROM vm_results GROUP BY site)').all()
     ])
     return json({
       tokenConfigured: Boolean(env.VM_TOKEN),
       heartbeat: hb ? JSON.parse(hb) : null,
+      rejected: rejected ? JSON.parse(rejected) : null,
       settings: await vmSettings(env),
       jobs: jobs.results.map((j) => ({ id: j.id, site: j.site, requestedAt: j.requested_at })),
       latest: latest.results.map((r) => ({ id: r.id, site: r.site, finishedAt: r.finished_at, errors: JSON.parse(r.errors), high: r.high }))

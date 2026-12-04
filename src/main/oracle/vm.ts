@@ -45,6 +45,7 @@ export async function status(): Promise<VmStatus> {
       tokenCreated,
       needsRedeploy: tokenCreated && !r.tokenConfigured,
       heartbeat: r.heartbeat ?? undefined,
+      rejected: r.rejected ?? undefined,
       settings: r.settings,
       jobs: r.jobs,
       latest: r.latest,

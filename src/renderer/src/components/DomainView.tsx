@@ -292,7 +292,14 @@ export default function DomainView({ domain, onChanged, onRemoved, onOpenCloudfl
           </section>
 
           <h2>Findings</h2>
-          {selected.findings.length === 0 && <p className="muted">No issues found by these checks.</p>}
+          {selected.findings.length === 0 &&
+            (selected.checks.some((c) => c.status === 'error') ? (
+              <p className="muted">
+                No issues found, but some checks failed to run (see Checks below), so this result is incomplete.
+              </p>
+            ) : (
+              <p className="muted">No issues found by these checks.</p>
+            ))}
           {selected.findings.map((f, i) => (
             <FindingCard key={`${selected.id}-${i}`} finding={f} />
           ))}

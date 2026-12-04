@@ -299,7 +299,9 @@ export interface VmStatus {
   tokenCreated: boolean
   /** The Worker doesn't have the VM token yet; redeploy needed. */
   needsRedeploy: boolean
-  heartbeat?: { ts: string; hostname?: string; agentVersion?: string; diskFreeGb?: number | null; state?: string; site?: string }
+  heartbeat?: { ts: string; hostname?: string; agentVersion?: string; diskFreeGb?: number | null; state?: string; site?: string; nucleiTemplates?: number | null }
+  /** The VM is still polling, but with a token the Worker rejects (since = first rejection, ts = latest). */
+  rejected?: { since: string; ts: string; agentVersion?: string }
   settings?: VmSettings
   jobs: { id: number; site: string; requestedAt: string }[]
   latest: { id: number; site: string; finishedAt: string; errors: string[]; high: number }[]

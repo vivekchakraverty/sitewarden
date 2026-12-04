@@ -87,10 +87,10 @@ async function main() {
   const dockerLog = join(dir, 'docker.log')
   const agentPath = resolve('src/oracle/agent.py')
   // Async spawn: the Worker is served from this process, so blocking here would deadlock it.
-  const runAgent = (): Promise<{ status: number | null; stdout: string; stderr: string }> =>
+  const runAgent = (extraEnv: Record<string, string> = {}, stateDir = join(dir, 'state')): Promise<{ status: number | null; stdout: string; stderr: string }> =>
     new Promise((done) => {
       const p = spawn(PY, [agentPath], {
-        env: { ...process.env, SITEWARDEN_CONF: conf, SITEWARDEN_STATE: join(dir, 'state'), SITEWARDEN_DOCKER_CMD: JSON.stringify([PY, resolve('scripts/test/fake_docker.py')]), FAKE_DOCKER_LOG: dockerLog }
+        env: { ...process.env, SITEWARDEN_CONF: conf, SITEWARDEN_STATE: stateDir, SITEWARDEN_DOCKER_CMD: JSON.stringify([PY, resolve('scripts/test/fake_docker.py')]), FAKE_DOCKER_LOG: dockerLog, ...extraEnv }
       })
       let stdout = ''
       let stderr = ''
@@ -112,13 +112,16 @@ async function main() {
     assert.match(r.stdout, /scanning mysite\.com \(requested\)/)
     const calls = readFileSync(dockerLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])
     assert.ok(calls.some((c) => c[0] === 'pull' && c.includes('zaproxy/zap-stable')))
+    const update = calls.find((c) => c.includes('-ut'))!
+    assert.ok(!update.includes('-duc'), 'template update must not pass -duc (nuclei then skips the download)')
+    assert.match(r.stdout, /nuclei templates ready: 1/)
     const scan = calls.find((c) => c.includes('-u'))!
     assert.equal(scan[scan.indexOf('-u') + 1], 'https://mysite.com')
     assert.ok(scan.includes('-ni') && scan.includes('-or') && scan.includes('--network'))
     for (const tag of ['dos', 'intrusive', 'bruteforce']) assert.ok(scan[scan.indexOf('-etags') + 1].split(',').includes(tag))
     const st = await (await call('/api/vm/status', DESK)).json()
     assert.equal(st.jobs.length, 0, 'job marked done'); assert.equal(st.latest[0].high, 2) // nuclei high + zap high
-    assert.equal(st.heartbeat.state, 'idle'); assert.equal(st.heartbeat.agentVersion, '0.4.0')
+    assert.equal(st.heartbeat.state, 'idle'); assert.equal(st.heartbeat.agentVersion, '0.5.0'); assert.equal(st.heartbeat.nucleiTemplates, 1)
     const s = await (await call('/api/summary?site=mysite.com', DESK)).json()
     assert.ok(s.alerts.some((a: any) => a.kind === 'deep_scan' && a.message.includes('2 high')))
   })
@@ -128,11 +131,38 @@ async function main() {
     assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /nothing due/)
     assert.equal(readFileSync(dockerLog, 'utf8').trim().split('\n').length, before)
   })
-  await t('rejected token tells the user how to fix it', async () => {
+  await t('missing templates: retried every run, and the scan is reported as a nuclei error, not clean', async () => {
+    const fresh = mkdtempSync(join(tmpdir(), 'sw-vm-notpl-'))
+    await call('/api/vm/scan?site=mysite.com', DESK, { method: 'POST', body: '{}' })
+    const r = await runAgent({ FAKE_NO_TEMPLATES: '1' }, fresh)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /template update failed/)
+    const st = await (await call('/api/vm/status', DESK)).json()
+    assert.equal(st.heartbeat.nucleiTemplates, 0)
+    assert.match(st.latest[0].errors.join(';'), /nuclei: no templates installed/)
+    assert.equal(JSON.parse(readFileSync(join(fresh, 'state.json'), 'utf8')).updatedAt, undefined, 'update not marked done')
+    const before = readFileSync(dockerLog, 'utf8').trim().split('\n').length
+    const r2 = await runAgent({}, fresh) // download works now: templates installed on the next run, not a day later
+    assert.match(r2.stdout, /nuclei templates ready: 1/)
+    assert.ok(readFileSync(dockerLog, 'utf8').trim().split('\n').length > before)
+  })
+  await t('rejected token tells the user how to fix it, and the desktop learns the VM is still polling', async () => {
     writeFileSync(conf, JSON.stringify({ worker: base, token: 'wrong-token-xxxxxxxxxxxx' }))
     const r = await runAgent()
     assert.equal(r.status, 1); assert.match(r.stdout, /set-token/)
+    let st = await (await call('/api/vm/status', DESK)).json()
+    assert.ok(st.rejected?.since && st.rejected.agentVersion === '0.5.0', JSON.stringify(st.rejected))
+    // a random client without the agent's User-Agent isn't recorded
+    await env.DB.prepare('DELETE FROM state WHERE k = ?').bind('vm:rejected').run()
+    assert.equal((await call('/api/vm/config', 'nope')).status, 401)
+    st = await (await call('/api/vm/status', DESK)).json()
+    assert.equal(st.rejected, null)
+    await runAgent()
+    assert.ok((await (await call('/api/vm/status', DESK)).json()).rejected)
     writeFileSync(conf, JSON.stringify({ worker: base, token: VM }))
+    await runAgent() // a good check-in clears it
+    st = await (await call('/api/vm/status', DESK)).json()
+    assert.equal(st.rejected, null)
   })
   await t('set-token validates and saves', () => {
     const env2 = { ...process.env, SITEWARDEN_CONF: conf }
@@ -150,9 +180,11 @@ async function main() {
   secrets.setSecret('vmToken', VM)
   const vm = await import('../../src/main/oracle/vm')
   await t('imports VM results into scan history with parsed findings, once', async () => {
-    assert.equal(await vm.importResults(), 1)
+    assert.equal(await vm.importResults(), 2) // the full scan, and the one that ran without templates
     assert.equal(await vm.importResults(), 0)
-    const scan = store.scans('d1')[0]
+    const failed = store.scan('oci-2')!
+    assert.equal(failed.checks[0].status, 'error'); assert.match(failed.checks[0].note ?? '', /no templates/)
+    const scan = store.scan('oci-1')!
     assert.equal(scan.origin, 'oracle'); assert.equal(scan.grade, 'D')
     assert.deepEqual(scan.findings.map((f) => f.severity), ['high', 'high', 'medium', 'medium'])
     assert.ok(scan.findings.some((f) => f.source === 'zap' && f.remediation === 'Restrict it'))

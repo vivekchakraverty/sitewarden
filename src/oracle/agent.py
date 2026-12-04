@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 CONF = os.environ.get("SITEWARDEN_CONF", "/etc/sitewarden/agent.json")
 STATE_DIR = os.environ.get("SITEWARDEN_STATE", "/var/lib/sitewarden")
 DOCKER = json.loads(os.environ.get("SITEWARDEN_DOCKER_CMD", '["docker"]'))
@@ -94,17 +94,33 @@ def docker(args, timeout, capture=True):
         return -1, out, "timed out"
 
 
+def template_count():
+    """Number of Nuclei templates installed in the mounted templates directory."""
+    n = 0
+    for _, _, files in os.walk(os.path.join(STATE_DIR, "nuclei-templates")):
+        n += sum(1 for f in files if f.endswith(".yaml"))
+    return n
+
+
 def update_images_and_templates(state):
-    """Once a day: pull the latest images and Nuclei templates."""
-    if time.time() - state.get("updatedAt", 0) < 24 * 3600:
+    """Once a day pull the latest images and Nuclei templates; every run if the templates are missing.
+
+    Note: never pass -duc here. With -disable-update-check, `nuclei -ut` silently does nothing (exit 0),
+    which left the VM with no templates and every scan failing with "no templates provided for scan".
+    """
+    missing = template_count() == 0
+    if not missing and time.time() - state.get("updatedAt", 0) < 24 * 3600:
         return
     for image in (NUCLEI_IMAGE, ZAP_IMAGE):
         code, _, err = docker(["pull", "-q", image], timeout=1800)
         if code != 0:
             log("pull failed for %s: %s" % (image, err.strip()[:300]))
-    code, _, err = docker(nuclei_base() + ["-ut", "-nc", "-duc"], timeout=1800)
-    if code != 0:
-        log("template update failed: " + err.strip()[:300])
+    code, out, err = docker(nuclei_base() + ["-ut", "-nc"], timeout=1800)
+    count = template_count()
+    if code != 0 or count == 0:
+        log("template update failed (exit %s, %d templates): %s" % (code, count, (err or out).strip()[-300:]))
+        return  # try again next run instead of waiting a day
+    log("nuclei templates ready: %d" % count)
     state["updatedAt"] = time.time()
 
 
@@ -131,10 +147,13 @@ def run_nuclei(host, s):
     ]
     if not s["nucleiInteractsh"]:
         args.append("-ni")
+    if template_count() == 0:
+        return "", "nuclei: no templates installed on the VM (template download failed; see journalctl -u sitewarden-agent)"
     code, out, err = docker(args, timeout=s["nucleiMaxMinutes"] * 60)
     error = None
-    if code != 0 and not out.strip():
-        error = "nuclei exit %s: %s" % (code, err.strip()[-300:])
+    fatal = next((l for l in err.splitlines() if "[FTL]" in l), None)
+    if fatal or (code != 0 and not out.strip()):
+        error = "nuclei exit %s: %s" % (code, (fatal or err).strip()[-300:])
     return out[:MAX_FIELD], error
 
 
@@ -196,7 +215,7 @@ def pick_site(cfg, state):
 
 def heartbeat(conf, extra=None):
     total, used, free = shutil.disk_usage(STATE_DIR if os.path.isdir(STATE_DIR) else "/")
-    body = {"hostname": socket.gethostname(), "agentVersion": VERSION, "diskFreeGb": round(free / 1e9, 1)}
+    body = {"hostname": socket.gethostname(), "agentVersion": VERSION, "diskFreeGb": round(free / 1e9, 1), "nucleiTemplates": template_count()}
     body.update(extra or {})
     try:
         api(conf, "POST", "/api/vm/heartbeat", body)
@@ -216,7 +235,8 @@ def main():
     try:
         cfg = api(conf, "GET", "/api/vm/config")
     except urllib.error.HTTPError as e:
-        log("config request rejected (%s). Was the token rotated? Update it with: sudo sitewarden-agent set-token <token>" % e.code)
+        log("config request rejected (%s). The Worker has a different VM token. In SiteWarden open Oracle agent > Rotate VM token "
+            "and run the command it shows: sudo sitewarden-agent set-token <token>" % e.code)
         return 1
     except (urllib.error.URLError, OSError, ValueError) as e:
         log("config request failed: %s" % e)
