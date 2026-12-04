@@ -56,6 +56,9 @@ export default function OraclePage({ onOpenCloudflare }: { onOpenCloudflare: () 
   if (!st) return <div className="page muted">Loading…</div>
 
   const online = st.heartbeat && Date.now() - new Date(st.heartbeat.ts).getTime() < 30 * 60_000
+  // The VM keeps polling but the Worker rejects its token (seen within the last 30 minutes).
+  const tokenRejected = !online && st.rejected && Date.now() - new Date(st.rejected.ts).getTime() < 30 * 60_000
+  const scanFailed = (errors: string[]): boolean => errors.some((e) => /^(nuclei|zap)\b/.test(e))
   const steps: [string, React.JSX.Element][] = [
     [
       'Create a free Oracle Cloud account',
@@ -104,16 +107,32 @@ export default function OraclePage({ onOpenCloudflare }: { onOpenCloudflare: () 
         <section className="card">
           <div className="row">
             <h3>Status</h3>
-            <span className={`pill ${online ? 'ok' : ''}`}>{!st.tokenCreated ? 'not set up' : !st.heartbeat ? 'waiting for VM' : online ? 'online' : 'offline'}</span>
+            <span className={`pill ${online ? 'ok' : tokenRejected ? 'st-error' : ''}`}>
+              {!st.tokenCreated ? 'not set up' : online ? 'online' : tokenRejected ? 'token rejected' : !st.heartbeat ? 'waiting for VM' : 'offline'}
+            </span>
             <button className="ghost small" onClick={() => run(load)} disabled={busy}>
               Refresh
             </button>
           </div>
           {st.reason && <div className="notice-warn small">{st.reason}</div>}
+          {tokenRejected && st.rejected && (
+            <div className="notice-warn small">
+              The VM is running and checking in every 10 minutes, but its token has been rejected since {ago(st.rejected.since)}, so it can't pick up
+              queued scans. The Worker was redeployed with a different VM token. Click <b>Rotate VM token</b> below, then SSH into the VM and run the
+              command it shows.
+            </div>
+          )}
+          {online && st.heartbeat?.nucleiTemplates === 0 && (
+            <div className="notice-warn small">
+              The VM has no Nuclei templates, so Nuclei can't run. The agent retries the download every run; check <code>journalctl -u sitewarden-agent</code>{' '}
+              on the VM if this persists.
+            </div>
+          )}
           {st.heartbeat && (
             <p className="small">
               Last check-in {ago(st.heartbeat.ts)} from <code>{st.heartbeat.hostname}</code> · agent {st.heartbeat.agentVersion}
               {st.heartbeat.diskFreeGb != null && ` · ${st.heartbeat.diskFreeGb} GB free`}
+              {st.heartbeat.nucleiTemplates != null && ` · ${st.heartbeat.nucleiTemplates} Nuclei templates`}
               {st.heartbeat.state === 'scanning' && st.heartbeat.site && <> · scanning <b>{st.heartbeat.site}</b></>}
             </p>
           )}
@@ -129,7 +148,13 @@ export default function OraclePage({ onOpenCloudflare }: { onOpenCloudflare: () 
                     <td>{r.site}</td>
                     <td className="muted">last scan {ago(r.finishedAt)}</td>
                     <td>
-                      {r.high > 0 ? <span className="pill sev-high">{r.high} high/critical</span> : <span className="pill ok">no high issues</span>}
+                      {r.high > 0 ? (
+                        <span className="pill sev-high">{r.high} high/critical</span>
+                      ) : scanFailed(r.errors) ? (
+                        <span className="pill st-error" title="A scanner failed, so this result is incomplete">scan incomplete</span>
+                      ) : (
+                        <span className="pill ok">no high issues</span>
+                      )}
                     </td>
                     <td className="muted">{r.errors.join('; ')}</td>
                   </tr>
@@ -150,7 +175,31 @@ export default function OraclePage({ onOpenCloudflare }: { onOpenCloudflare: () 
               {busy ? 'Setting up…' : st.tokenCreated ? 'Update the Cloudflare agent' : 'Set up the VM agent'}
             </button>
           ) : null}
-          <p className="small muted">Scans cover the domains your Cloudflare agent covers: {st.sites.join(', ') || 'none'}.</p>
+          {st.tokenCreated && !st.needsRedeploy && st.sites.length > 0 && (
+            <div className="row">
+              <button
+                className="ghost"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const r = await window.sitewarden.vmScanAll()
+                    const n = r.queued.length + r.alreadyQueued.length
+                    setSt(await window.sitewarden.vmStatus())
+                    setMsg(
+                      `Queued ${n} site(s) for the VM` +
+                        (r.alreadyQueued.length ? ` (${r.alreadyQueued.length} were already waiting)` : '') +
+                        '. It scans them one after another; each takes 15–30 minutes.'
+                    )
+                  })
+                }
+              >
+                Scan all sites now
+              </button>
+            </div>
+          )}
+          <p className="small muted">
+            Scans cover every site your Cloudflare agent covers: {st.sites.join(', ') || 'none'}. Verifying a new domain queues a scan of all of them.
+          </p>
         </section>
       )}
 

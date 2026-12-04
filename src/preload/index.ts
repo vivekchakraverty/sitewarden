@@ -61,6 +61,7 @@ const api: SiteWardenApi = {
   vmSaveCloudInit: () => ipcRenderer.invoke('vm:saveCloudInit'),
   vmRotateToken: () => ipcRenderer.invoke('vm:rotateToken'),
   vmScanNow: (id) => ipcRenderer.invoke('vm:scanNow', id),
+  vmScanAll: () => ipcRenderer.invoke('vm:scanAll'),
   vmSaveSettings: (s) => ipcRenderer.invoke('vm:saveSettings', s),
   vmImport: () => ipcRenderer.invoke('vm:import'),
   autoSetupState: () => ipcRenderer.invoke('tools:autoState'),

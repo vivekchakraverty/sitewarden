@@ -29,13 +29,14 @@ Runs the deep scanners (Nuclei and the ZAP baseline) on a schedule from a free *
    - **Advanced options › Management › Initialization script:** paste the cloud-init.
 4. Click **Create**. After about 5 minutes the status turns **online**. The first scan starts within 10 minutes and takes 15–30 minutes per site.
 
-On a verified domain's Scan tab, **Scan on Oracle VM** queues an immediate scan.
+On a verified domain's Scan tab, **Scan on Oracle VM** queues an immediate scan. **Scan all sites now** on the Oracle agent page queues every covered site, and verifying a new domain does the same automatically. The VM works through the queue one site at a time.
 
 ## What cloud-init installs
 
 | Item | Path |
 |---|---|
 | Docker (`docker.io`) and Python 3 | packages |
+| 4 GB swap file, only when the VM has under ~3 GB of memory | `/swapfile` |
 | `projectdiscovery/nuclei:latest`, `zaproxy/zap-stable` | Docker images, re-pulled daily |
 | Agent (Python standard library only) | `/opt/sitewarden/agent.py` |
 | Config (Worker URL + token, mode 0600) | `/etc/sitewarden/agent.json` |
@@ -62,9 +63,21 @@ cloud-init status --long                           # did setup finish?
 
 | Symptom | Fix |
 |---|---|
-| "config request rejected (401)" in the log | The token was rotated: `sudo sitewarden-agent set-token <new token>` (the app shows this command) |
+| Status shows **token rejected**, or "config request rejected (401)" in the log | The VM is running but the Worker has a different VM token (it was rotated, or the Worker was redeployed with another one). Click **Rotate VM token** and run the command it shows on the VM: `sudo sitewarden-agent set-token <new token>` |
+| Scans show **scan incomplete** with "no templates provided for scan" | Agents before 0.5.0 never downloaded the Nuclei templates. Update the agent (below), or install them by hand: `sudo docker run --rm -v /var/lib/sitewarden/nuclei-templates:/root/nuclei-templates -v /var/lib/sitewarden/nuclei-config:/root/.config/nuclei projectdiscovery/nuclei:latest -ut` |
 | Status stays "waiting for VM" | Check `cloud-init status --long`; image pulls can take a few minutes on first boot |
-| ZAP fails on a 1 GB VM | Use the A1 shape with 6 GB; ZAP needs about 1–2 GB |
+| ZAP times out, or SSH drops during scans, on a 1 GB VM (E2.1.Micro) | ZAP needs about 1–2 GB. New VMs get 4 GB of swap automatically on small shapes; on an older VM add it: `sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' \| sudo tee -a /etc/fstab`. The A1 shape with 6 GB is faster. |
+
+## Updating the agent
+
+The VM keeps the agent version it was created with. To update it in place:
+
+```bash
+sudo curl -fsSL https://raw.githubusercontent.com/vivekchakraverty/sitewarden/main/src/oracle/agent.py -o /opt/sitewarden/agent.py
+sudo systemctl start sitewarden-agent && journalctl -u sitewarden-agent -n 20 --no-pager
+```
+
+Or create a new VM with a fresh cloud-init from the app.
 
 ## Rotating the token
 

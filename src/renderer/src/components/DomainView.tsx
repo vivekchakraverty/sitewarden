@@ -56,7 +56,7 @@ export default function DomainView({ domain, onChanged, onRemoved, onOpenCloudfl
     setMsg('')
     try {
       const r = await window.sitewarden.verifyDomain(domain.id)
-      if (r.ok) setMsg(r.message)
+      if (r.ok) setMsg([r.message, ...(r.followUp ?? [])].join(' '))
       else setError(r.message)
       await onChanged()
     } catch (e) {
@@ -111,7 +111,7 @@ export default function DomainView({ domain, onChanged, onRemoved, onOpenCloudfl
           <h1>{domain.host}</h1>
           <div className="muted small">
             {domain.verified
-              ? `Ownership verified via ${domain.verifiedBy === 'dns' ? 'DNS' : 'meta tag'} on ${new Date(domain.verifiedAt!).toLocaleDateString()}`
+              ? `Ownership verified via ${domain.verifiedBy === 'dns' ? 'DNS' : domain.verifiedBy === 'cloudflare' ? 'Cloudflare' : 'meta tag'} on ${new Date(domain.verifiedAt!).toLocaleDateString()}`
               : 'Ownership not verified'}
           </div>
         </div>
@@ -192,6 +192,10 @@ export default function DomainView({ domain, onChanged, onRemoved, onOpenCloudfl
               Copy
             </button>
           </div>
+          <h4>Option C: Cloudflare</h4>
+          <p className="small muted">
+            If this domain is an active zone in the Cloudflare account you connected on the Cloudflare page, just click Verify.
+          </p>
           <button onClick={verify} disabled={busy}>
             {busy ? 'Checking…' : 'Verify'}
           </button>
@@ -288,7 +292,14 @@ export default function DomainView({ domain, onChanged, onRemoved, onOpenCloudfl
           </section>
 
           <h2>Findings</h2>
-          {selected.findings.length === 0 && <p className="muted">No issues found by these checks.</p>}
+          {selected.findings.length === 0 &&
+            (selected.checks.some((c) => c.status === 'error') ? (
+              <p className="muted">
+                No issues found, but some checks failed to run (see Checks below), so this result is incomplete.
+              </p>
+            ) : (
+              <p className="muted">No issues found by these checks.</p>
+            ))}
           {selected.findings.map((f, i) => (
             <FindingCard key={`${selected.id}-${i}`} finding={f} />
           ))}

@@ -4,6 +4,8 @@ import type { CfAccount, CfStatus, DeployOptions, DeployResult } from '../../sha
 import { clearKey, getKey, setSecret } from '../secrets'
 import { store } from '../store'
 import { cf, cfAll, CfError } from './api'
+import { markVerifiedByCloudflare } from '../domains'
+import { listActiveZones, syncGuardRoutes } from './zones'
 import agentSource from '../../worker/agent.js?raw'
 import guardSource from '../../worker/guard.js?raw'
 
@@ -19,6 +21,8 @@ interface Saved {
   deployedAt?: string
   sites?: string[]
   keysCopied?: boolean
+  allZones?: boolean
+  injectGuard?: boolean
 }
 
 const saved = (): Saved => store.get<Saved>('cf') ?? {}
@@ -54,7 +58,9 @@ export async function status(): Promise<CfStatus> {
     deployedAt: s.deployedAt,
     deployedSites: s.sites ?? [],
     alertWebhookSet: Boolean(getKey('alertWebhook')),
-    keysCopied: Boolean(s.keysCopied)
+    keysCopied: Boolean(s.keysCopied),
+    allZones: Boolean(s.allZones),
+    injectGuard: Boolean(s.injectGuard)
   }
 }
 
@@ -102,9 +108,36 @@ export function buildWorkerSource(): string {
   return agentSource.replace('__GUARD_SOURCE__', JSON.stringify(guardSource))
 }
 
+/** Adds every active zone in the account as a site, verified through the account. Returns the hosts that were newly verified. */
+export async function importZones(accountId: string): Promise<{ zones: string[]; newlyVerified: string[] }> {
+  const zones = await listActiveZones(token(), accountId)
+  const newlyVerified: string[] = []
+  for (const z of zones) {
+    try {
+      if (markVerifiedByCloudflare(z.name)) newlyVerified.push(z.name)
+    } catch {
+      // a zone name our domain check rejects (rare): skip it
+    }
+  }
+  return { zones: zones.map((z) => z.name), newlyVerified }
+}
+
 export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   const t = token()
   const steps: string[] = []
+  const prev = saved()
+  const allZones = opts.allZones ?? Boolean(prev.allZones)
+  const injectGuard = opts.injectGuard ?? Boolean(prev.injectGuard)
+  if (allZones) {
+    try {
+      const z = await importZones(opts.accountId)
+      steps.push(
+        `Found ${z.zones.length} active zone(s) in the account` + (z.newlyVerified.length ? `; added ${z.newlyVerified.join(', ')}` : '')
+      )
+    } catch (e) {
+      throw new Error(`Could not list the zones in this account (the token needs Zone > Zone > Read for all zones): ${(e as Error).message}`)
+    }
+  }
   const sites = store
     .domains()
     .filter((d) => d.verified)
@@ -123,6 +156,8 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
     setSecret('agentToken', agentToken)
   }
 
+  const sub = await workersSubdomain(t, opts.accountId)
+  const workerHost = `${SCRIPT_NAME}.${sub}.workers.dev`
   const dbId = await ensureDatabase(t, opts.accountId)
   steps.push(`D1 database "${DB_NAME}" ready`)
 
@@ -130,7 +165,9 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
     { type: 'd1', name: 'DB', id: dbId },
     { type: 'secret_text', name: 'AGENT_TOKEN', text: agentToken },
     { type: 'plain_text', name: 'SITES', text: JSON.stringify(sites) },
-    { type: 'plain_text', name: 'GUARD_SAMPLE', text: GUARD_SAMPLE }
+    { type: 'plain_text', name: 'GUARD_SAMPLE', text: GUARD_SAMPLE },
+    { type: 'plain_text', name: 'INJECT_GUARD', text: injectGuard ? '1' : '0' },
+    { type: 'plain_text', name: 'WORKER_HOST', text: workerHost }
   ]
   const webhook = getKey('alertWebhook')
   if (webhook) bindings.push({ type: 'secret_text', name: 'ALERT_WEBHOOK', text: webhook })
@@ -157,12 +194,25 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   await cf(t, 'PUT', `/accounts/${opts.accountId}/workers/scripts/${SCRIPT_NAME}/schedules`, [{ cron: CRON }])
   steps.push('Checks scheduled every 30 minutes')
 
-  const sub = await workersSubdomain(t, opts.accountId)
   await cf(t, 'POST', `/accounts/${opts.accountId}/workers/scripts/${SCRIPT_NAME}/subdomain`, { enabled: true, previews_enabled: false })
-  const workerUrl = `https://${SCRIPT_NAME}.${sub}.workers.dev`
+  const workerUrl = `https://${workerHost}`
   steps.push(`Published at ${workerUrl}`)
 
-  save({ accountId: opts.accountId, workerUrl, dbId, deployedAt: new Date().toISOString(), sites, keysCopied })
+  if (injectGuard || prev.injectGuard) {
+    try {
+      const r = await syncGuardRoutes(t, opts.accountId, SCRIPT_NAME, injectGuard ? sites : [])
+      if (injectGuard) {
+        steps.push(`Guard script injected via ${r.added.length + r.kept.length} Worker route(s)` + (r.added.length ? ` (${r.added.length} new)` : ''))
+        if (r.skipped.length) steps.push(`No guard injection for ${r.skipped.join(', ')}: not an active zone in this account`)
+        if (r.conflicts.length) steps.push(`Left alone because another Worker uses them: ${r.conflicts.join(', ')}`)
+      }
+      if (r.removed.length) steps.push(`Removed ${r.removed.length} old guard route(s)`)
+    } catch (e) {
+      steps.push(`Guard routes not updated: ${(e as Error).message} (the token needs Zone > Workers Routes > Edit)`)
+    }
+  }
+
+  save({ accountId: opts.accountId, workerUrl, dbId, deployedAt: new Date().toISOString(), sites, keysCopied, allZones, injectGuard })
 
   // workers.dev routes can take a few seconds to go live.
   let live = false
@@ -183,12 +233,16 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
 export async function redeploy(): Promise<DeployResult> {
   const s = saved()
   if (!s.accountId || !s.workerUrl) throw new Error('Deploy the agent on the Cloudflare page first.')
-  return deploy({ accountId: s.accountId, copyKeys: Boolean(s.keysCopied) })
+  return deploy({ accountId: s.accountId, copyKeys: Boolean(s.keysCopied), allZones: Boolean(s.allZones), injectGuard: Boolean(s.injectGuard) })
 }
 
 export async function removeAgent(): Promise<void> {
   const s = saved()
   if (!s.accountId) return
+  if (s.injectGuard) {
+    // Routes pointing at a deleted Worker would break those sites, so remove them first.
+    await syncGuardRoutes(token(), s.accountId, SCRIPT_NAME, [])
+  }
   try {
     await cf(token(), 'DELETE', `/accounts/${s.accountId}/workers/scripts/${SCRIPT_NAME}?force=true`)
   } catch (e) {

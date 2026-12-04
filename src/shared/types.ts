@@ -10,7 +10,8 @@ export interface Domain {
   verificationToken: string
   verified: boolean
   verifiedAt?: string
-  verifiedBy?: 'dns' | 'meta'
+  /** 'cloudflare': the zone is active in the user's connected Cloudflare account. */
+  verifiedBy?: 'dns' | 'meta' | 'cloudflare'
 }
 
 export interface Finding {
@@ -75,8 +76,10 @@ export interface ScanProgress {
 
 export interface VerifyOutcome {
   ok: boolean
-  method?: 'dns' | 'meta'
+  method?: 'dns' | 'meta' | 'cloudflare'
   message: string
+  /** What happened automatically after a first verification (agent redeploy, VM scans queued). */
+  followUp?: string[]
 }
 
 export interface FixStep {
@@ -110,6 +113,10 @@ export interface CfStatus {
   deployedSites: string[]
   alertWebhookSet: boolean
   keysCopied: boolean
+  /** The last deploy covered every active zone in the account. */
+  allZones: boolean
+  /** The last deploy added Worker routes that inject guard.js on every covered site. */
+  injectGuard: boolean
 }
 
 export interface DeployOptions {
@@ -118,6 +125,10 @@ export interface DeployOptions {
   alertWebhook?: string
   /** Copy the Safe Browsing / URLhaus keys into the Worker for 24/7 checks. */
   copyKeys: boolean
+  /** Add every active zone in the account as a site and cover them all. */
+  allZones?: boolean
+  /** Add Worker routes (site/* and www.site/*) that inject guard.js into HTML pages. */
+  injectGuard?: boolean
 }
 
 export interface DeployResult {
@@ -288,7 +299,9 @@ export interface VmStatus {
   tokenCreated: boolean
   /** The Worker doesn't have the VM token yet; redeploy needed. */
   needsRedeploy: boolean
-  heartbeat?: { ts: string; hostname?: string; agentVersion?: string; diskFreeGb?: number | null; state?: string; site?: string }
+  heartbeat?: { ts: string; hostname?: string; agentVersion?: string; diskFreeGb?: number | null; state?: string; site?: string; nucleiTemplates?: number | null }
+  /** The VM is still polling, but with a token the Worker rejects (since = first rejection, ts = latest). */
+  rejected?: { since: string; ts: string; agentVersion?: string }
   settings?: VmSettings
   jobs: { id: number; site: string; requestedAt: string }[]
   latest: { id: number; site: string; finishedAt: string; errors: string[]; high: number }[]
@@ -353,6 +366,7 @@ export interface SiteWardenApi {
   vmSaveCloudInit(): Promise<string | null>
   vmRotateToken(): Promise<{ status: VmStatus; command: string }>
   vmScanNow(domainId: string): Promise<{ alreadyQueued: boolean }>
+  vmScanAll(): Promise<{ queued: string[]; alreadyQueued: string[] }>
   vmSaveSettings(s: VmSettings): Promise<VmStatus>
   vmImport(): Promise<number>
 }

@@ -45,6 +45,7 @@ export async function status(): Promise<VmStatus> {
       tokenCreated,
       needsRedeploy: tokenCreated && !r.tokenConfigured,
       heartbeat: r.heartbeat ?? undefined,
+      rejected: r.rejected ?? undefined,
       settings: r.settings,
       jobs: r.jobs,
       latest: r.latest,
@@ -143,6 +144,8 @@ ${indent(service, 6)}
     content: |
 ${indent(timer, 6)}
 runcmd:
+  # Small shapes (E2.1.Micro has 1 GB and no swap) stall under ZAP; add 4 GB of swap when RAM is under ~3 GB.
+  - [sh, -c, 'if [ "$(awk ''/MemTotal/ {print $2}'' /proc/meminfo)" -lt 3000000 ] && [ -z "$(swapon --show)" ]; then fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab; fi']
   - [systemctl, enable, --now, docker]
   - [docker, pull, projectdiscovery/nuclei:latest]
   - [docker, pull, zaproxy/zap-stable]
@@ -158,11 +161,66 @@ export function cloudInit(): string {
   return buildCloudInit(a.workerUrl, token)
 }
 
+/** Redeploys the Cloudflare agent if a verified domain isn't covered yet, so the VM sees every site. */
+async function ensureCovered(): Promise<string[]> {
+  const covered = agent().sites
+  const missing = store
+    .domains()
+    .filter((d) => d.verified && !covered.includes(d.host))
+    .map((d) => d.host)
+  if (missing.length) await redeploy()
+  return agent().sites
+}
+
 export async function scanNow(domainId: string): Promise<{ alreadyQueued: boolean }> {
   const d = store.domain(domainId)
   if (!d || !d.verified) throw new Error('Verify the domain first.')
-  if (!agent().sites.includes(d.host)) throw new Error(`${d.host} was added after the last deploy. Redeploy the agent on the Cloudflare page first.`)
+  if (!(await ensureCovered()).includes(d.host)) throw new Error(`${d.host} is not covered by the Cloudflare agent. Redeploy it on the Cloudflare page.`)
   return call('POST', `/api/vm/scan?site=${encodeURIComponent(d.host)}`, {})
+}
+
+/** Queues a VM scan for every site the agent covers (redeploying first if some verified domains are missing). */
+export async function scanAll(): Promise<{ queued: string[]; alreadyQueued: string[] }> {
+  const sites = await ensureCovered()
+  const queued: string[] = []
+  const alreadyQueued: string[] = []
+  for (const site of sites) {
+    const r = await call<{ alreadyQueued: boolean }>('POST', `/api/vm/scan?site=${encodeURIComponent(site)}`, {})
+    ;(r.alreadyQueued ? alreadyQueued : queued).push(site)
+  }
+  return { queued, alreadyQueued }
+}
+
+/**
+ * Runs after a domain is verified for the first time: updates the Cloudflare agent so it covers the new
+ * site (and, with "every zone" on, any new zones), then asks the Oracle VM to scan every site, not just this one.
+ * Never throws; returns plain-language notes for the UI.
+ */
+export async function onFirstVerified(): Promise<string[]> {
+  const notes: string[] = []
+  if (!agentConfig()) {
+    notes.push('Deploy the Cloudflare agent (Cloudflare page) to monitor this site 24/7 and have the Oracle VM scan all your sites.')
+    return notes
+  }
+  try {
+    const r = await redeploy()
+    notes.push(`Cloudflare agent updated; it now covers ${r.sites.length} site(s).`)
+  } catch (e) {
+    notes.push(`Could not update the Cloudflare agent: ${(e as Error).message}`)
+    return notes
+  }
+  if (!getKey('vmToken')) {
+    notes.push('Set up the Oracle agent to deep-scan all your sites on a schedule.')
+    return notes
+  }
+  try {
+    const r = await scanAll()
+    const all = [...r.queued, ...r.alreadyQueued]
+    notes.push(`Oracle VM scan queued for all ${all.length} site(s): ${all.join(', ')}. The VM runs them one after another.`)
+  } catch (e) {
+    notes.push(`Could not queue Oracle VM scans: ${(e as Error).message}`)
+  }
+  return notes
 }
 
 export async function saveSettings(s: VmSettings): Promise<VmStatus> {

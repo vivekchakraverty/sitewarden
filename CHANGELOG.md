@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Oracle agent (0.5.0): Nuclei templates are actually downloaded. `nuclei -ut -duc` silently skipped the download, so every VM scan failed with "no templates provided for scan". The agent now checks that templates exist, retries every run until they do, and only then marks the daily update done.
+- A VM scan where Nuclei or ZAP failed shows **scan incomplete** instead of **no high issues**, and the scan history says the result is incomplete.
+- When the VM keeps polling with a token the Worker rejects, the Oracle page says **token rejected** with the fix (rotate the token and run `set-token` on the VM) instead of just **offline**.
+- The VM heartbeat reports how many Nuclei templates are installed, and the Oracle page warns when there are none.
+- cloud-init adds 4 GB of swap on small VMs (under ~3 GB of memory, such as E2.1.Micro), where ZAP otherwise stalls and SSH drops.
+
+## 0.3.0 (2026-12-02)
+
+### Added
+- Verifying a domain for the first time redeploys the Cloudflare agent automatically and queues an Oracle VM scan of every covered site, not just the new one.
+- "Scan all sites now" on the Oracle agent page.
+- Cloudflare agent option to cover every domain in the account: each active zone is added as a site (verified by being active in the account), monitored, and scanned by the VM. New zones are picked up on each redeploy.
+- Optional guard-script injection through Worker routes (`site/*`, `www.site/*`, fail open), so sites don't need a manual `<script>` tag. Routes are removed when the option is turned off or the agent is removed.
+- Domains that are active zones in the connected Cloudflare account can be verified without a TXT record or meta tag.
+
+### Changed
+- "Scan now" on the VM redeploys the agent first if the domain isn't covered yet, instead of asking you to.
+- The API token needs Zone > Workers Routes > Edit for guard injection.
+
 ## 0.2.0 (2026-11-26)
 
 ### Added
