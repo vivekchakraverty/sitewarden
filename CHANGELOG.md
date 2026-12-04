@@ -7,6 +7,7 @@
 - A VM scan where Nuclei or ZAP failed shows **scan incomplete** instead of **no high issues**, and the scan history says the result is incomplete.
 - When the VM keeps polling with a token the Worker rejects, the Oracle page says **token rejected** with the fix (rotate the token and run `set-token` on the VM) instead of just **offline**.
 - The VM heartbeat reports how many Nuclei templates are installed, and the Oracle page warns when there are none.
+- cloud-init adds 4 GB of swap on small VMs (under ~3 GB of memory, such as E2.1.Micro), where ZAP otherwise stalls and SSH drops.
 
 ## 0.3.0 (2026-12-02)
 

@@ -36,6 +36,7 @@ On a verified domain's Scan tab, **Scan on Oracle VM** queues an immediate scan.
 | Item | Path |
 |---|---|
 | Docker (`docker.io`) and Python 3 | packages |
+| 4 GB swap file, only when the VM has under ~3 GB of memory | `/swapfile` |
 | `projectdiscovery/nuclei:latest`, `zaproxy/zap-stable` | Docker images, re-pulled daily |
 | Agent (Python standard library only) | `/opt/sitewarden/agent.py` |
 | Config (Worker URL + token, mode 0600) | `/etc/sitewarden/agent.json` |
@@ -65,7 +66,7 @@ cloud-init status --long                           # did setup finish?
 | Status shows **token rejected**, or "config request rejected (401)" in the log | The VM is running but the Worker has a different VM token (it was rotated, or the Worker was redeployed with another one). Click **Rotate VM token** and run the command it shows on the VM: `sudo sitewarden-agent set-token <new token>` |
 | Scans show **scan incomplete** with "no templates provided for scan" | Agents before 0.5.0 never downloaded the Nuclei templates. Update the agent (below), or install them by hand: `sudo docker run --rm -v /var/lib/sitewarden/nuclei-templates:/root/nuclei-templates -v /var/lib/sitewarden/nuclei-config:/root/.config/nuclei projectdiscovery/nuclei:latest -ut` |
 | Status stays "waiting for VM" | Check `cloud-init status --long`; image pulls can take a few minutes on first boot |
-| ZAP fails on a 1 GB VM | Use the A1 shape with 6 GB; ZAP needs about 1–2 GB |
+| ZAP times out, or SSH drops during scans, on a 1 GB VM (E2.1.Micro) | ZAP needs about 1–2 GB. New VMs get 4 GB of swap automatically on small shapes; on an older VM add it: `sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' \| sudo tee -a /etc/fstab`. The A1 shape with 6 GB is faster. |
 
 ## Updating the agent
 

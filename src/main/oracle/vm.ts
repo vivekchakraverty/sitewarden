@@ -144,6 +144,8 @@ ${indent(service, 6)}
     content: |
 ${indent(timer, 6)}
 runcmd:
+  # Small shapes (E2.1.Micro has 1 GB and no swap) stall under ZAP; add 4 GB of swap when RAM is under ~3 GB.
+  - [sh, -c, 'if [ "$(awk ''/MemTotal/ {print $2}'' /proc/meminfo)" -lt 3000000 ] && [ -z "$(swapon --show)" ]; then fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab; fi']
   - [systemctl, enable, --now, docker]
   - [docker, pull, projectdiscovery/nuclei:latest]
   - [docker, pull, zaproxy/zap-stable]

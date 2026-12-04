@@ -203,6 +203,7 @@ async function main() {
     const blobs = [...ci.matchAll(/content: ([A-Za-z0-9+/=]{20,})$/gm)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'))
     assert.deepEqual(JSON.parse(blobs[0]), { worker: 'https://sitewarden-agent.me.workers.dev', token: 'tok_ABCDEFGHIJKLMNOPQRSTUVWXYZ' })
     assert.equal(blobs[1], readFileSync(agentPath, 'utf8'))
+    assert.match(ci, /mkswap \/swapfile/)
     assert.match(ci, /OnUnitInactiveSec=10min/); assert.match(ci, /enable, --now, sitewarden-agent\.timer/)
     assert.match(ci, /path: \/etc\/sitewarden\/agent\.json\n    permissions: '0600'/)
     // every block-literal line under write_files is indented deeper than its key
