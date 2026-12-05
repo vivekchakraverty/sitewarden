@@ -308,6 +308,27 @@ export interface VmStatus {
   sites: string[]
 }
 
+/** What a settings backup file holds, shown before it is loaded. */
+export interface SettingsPreview {
+  appVersion: string
+  exportedAt: string
+  sites: string[]
+  hasSecrets: boolean
+  scans: number
+  cloudflare: boolean
+}
+
+export interface SettingsImportResult {
+  sitesAdded: number
+  sitesMerged: number
+  settings: number
+  changes: number
+  scans: number
+  secrets: number
+  /** The file had secrets but no passphrase was given, so they were not restored. */
+  secretsSkipped: boolean
+}
+
 /** The API the preload script exposes on window.sitewarden. */
 export interface SiteWardenApi {
   listDomains(): Promise<Domain[]>
@@ -369,4 +390,8 @@ export interface SiteWardenApi {
   vmScanAll(): Promise<{ queued: string[]; alreadyQueued: string[] }>
   vmSaveSettings(s: VmSettings): Promise<VmStatus>
   vmImport(): Promise<number>
+
+  settingsExport(opts: { passphrase?: string; includeScans: boolean }): Promise<string | null>
+  settingsPickImport(): Promise<SettingsPreview | null>
+  settingsApplyImport(passphrase?: string): Promise<SettingsImportResult>
 }

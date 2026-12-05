@@ -48,6 +48,7 @@ On first launch, SiteWarden downloads the deep-scan tools for your platform in t
 3. Click **Run scan** and open each finding to see how to fix it.
 4. *(Optional)* Tick **Nuclei** and **ZAP baseline** for a deep scan.
 5. *(Optional)* Connect **Cloudflare** for protection and 24/7 monitoring, and the **Oracle agent** for scheduled deep scans.
+6. *(Optional)* Use **Backup & restore** to save your setup to a file you can load into a newer version or another computer.
 
 ## Documentation
 

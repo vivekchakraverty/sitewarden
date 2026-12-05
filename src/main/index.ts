@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { writeFileSync } from 'fs'
+import { readFileSync, statSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import type { DeepOptions, DeployOptions, KeyName, ScannerSettings, ToolProgress, VmSettings } from '../shared/types'
 import { agentAck, agentApprove, agentSummary, guardSnippet } from './cloudflare/agent'
 import { connect as cfConnect, deploy as cfDeploy, disconnect as cfDisconnect, removeAgent, status as cfStatus } from './cloudflare/deploy'
 import { applyCspFix, applyItems, cspCheck, hardening, revert } from './cloudflare/hardening'
+import { applyBackup, buildBackup, parseBackup, preview as backupPreview, type BackupFile } from './backup'
 import { addDomain, verifyDomain } from './domains'
 import { getFix } from './fixes'
 import { renderReport } from './report'
@@ -138,6 +139,41 @@ function registerIpc(): void {
     if (canceled || !filePath) return null
     writeFileSync(filePath, renderReport(scan), 'utf8')
     return filePath
+  })
+
+  ipcMain.handle('settings:export', async (_e, opts: unknown) => {
+    if (!win) return null
+    const o = (opts ?? {}) as { passphrase?: unknown; includeScans?: unknown }
+    const passphrase = o.passphrase === undefined || o.passphrase === '' ? undefined : asString(o.passphrase, 1024)
+    const file = buildBackup({ passphrase, includeScans: o.includeScans === true, appVersion: app.getVersion() })
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: 'Save SiteWarden settings',
+      defaultPath: `sitewarden-settings-${new Date().toISOString().slice(0, 10)}.swsettings`,
+      filters: [{ name: 'SiteWarden settings', extensions: ['swsettings'] }]
+    })
+    if (canceled || !filePath) return null
+    writeFileSync(filePath, JSON.stringify(file, null, 2), { encoding: 'utf8', mode: 0o600 })
+    return filePath
+  })
+  // The picked file stays in the main process; the renderer only sees a preview and then confirms.
+  let pendingImport: BackupFile | null = null
+  ipcMain.handle('settings:pickImport', async () => {
+    if (!win) return null
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Load SiteWarden settings',
+      properties: ['openFile'],
+      filters: [{ name: 'SiteWarden settings', extensions: ['swsettings', 'json'] }]
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    if (statSync(r.filePaths[0]).size > 64 * 1024 * 1024) throw new Error('That file is too large to be a SiteWarden settings file.')
+    pendingImport = parseBackup(readFileSync(r.filePaths[0], 'utf8'))
+    return backupPreview(pendingImport)
+  })
+  ipcMain.handle('settings:applyImport', (_e, passphrase: unknown) => {
+    if (!pendingImport) throw new Error('Choose a settings file first.')
+    const result = applyBackup(pendingImport, passphrase ? asString(passphrase, 1024) : undefined)
+    pendingImport = null
+    return result
   })
 
   ipcMain.handle('cf:status', () => cfStatus())

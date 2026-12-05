@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-05)
+
+### Added
+- Backup & restore page: save your setup to a `.swsettings` file and load it into a newer version, a fresh install or another computer. The file holds sites and their verification, Cloudflare and deep-scanner settings and the Cloudflare change log, plus optionally the scan history and all API keys and tokens. Keys are encrypted in the file with a passphrase (scrypt + AES-256-GCM), since the OS key store only works on the original Windows account. Loading merges sites by host name, never duplicates history, and refuses files from a newer format with a clear message.
 
 ### Fixed
 - Oracle agent (0.5.0): Nuclei templates are actually downloaded. `nuclei -ut -duc` silently skipped the download, so every VM scan failed with "no templates provided for scan". The agent now checks that templates exist, retries every run until they do, and only then marks the daily update done.

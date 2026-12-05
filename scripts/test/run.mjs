@@ -10,7 +10,7 @@ const raw = {
     b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: readFileSync(a.path, 'utf8'), loader: 'text' }))
   }
 }
-const names = process.argv[2] ? [process.argv[2]] : ['phase2', 'phase3', 'phase4']
+const names = process.argv[2] ? [process.argv[2]] : ['phase2', 'phase3', 'phase4', 'backup']
 for (const name of names) {
   await build({
     entryPoints: [`scripts/test/${name}${name.includes('e2e') ? '' : '.test'}.ts`], bundle: true, platform: 'node', format: 'esm', outfile: `out/test/${name}.mjs`,
