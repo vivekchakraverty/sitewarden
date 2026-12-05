@@ -185,6 +185,34 @@ export const store = {
     const r = open().prepare('SELECT domain_id FROM cf_changes WHERE id = ?').get(id) as Row | undefined
     return r ? this.changes(r.domain_id as string).find((c) => c.id === id) : undefined
   },
+  domainByHost(host: string): Domain | undefined {
+    const r = open().prepare('SELECT * FROM domains WHERE host = ?').get(host) as Row | undefined
+    return r ? toDomain(r) : undefined
+  },
+  allChanges(): CfChange[] {
+    const ids = open().prepare('SELECT DISTINCT domain_id FROM cf_changes').all() as Row[]
+    return ids.flatMap((r) => this.changes(r.domain_id as string))
+  },
+  allScans(): ScanResult[] {
+    return (open().prepare('SELECT * FROM scans ORDER BY started_at DESC').all() as Row[]).map(toScan)
+  },
+  /** Adds a scan from a backup unless one with the same id exists. Returns true when it was added. */
+  restoreScan(s: ScanResult): boolean {
+    const d = open()
+    if (d.prepare('SELECT 1 FROM scans WHERE id = ?').get(s.id)) return false
+    writeScan(d, s)
+    return true
+  },
+  /** Adds a Cloudflare change from a backup unless the same change is already logged. Returns true when it was added. */
+  restoreChange(c: Omit<CfChange, 'id'>): boolean {
+    const d = open()
+    const dup = d.prepare('SELECT 1 FROM cf_changes WHERE domain_id = ? AND item = ? AND applied_at = ?').get(c.domainId, c.item, c.appliedAt)
+    if (dup) return false
+    d.prepare(
+      'INSERT INTO cf_changes (domain_id, zone_id, item, label, previous, applied, applied_at, reverted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(c.domainId, c.zoneId, c.item, c.label, c.previous, c.applied, c.appliedAt, c.revertedAt ?? null)
+    return true
+  },
   markReverted(id: number): void {
     open().prepare('UPDATE cf_changes SET reverted_at = ? WHERE id = ?').run(new Date().toISOString(), id)
   }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Domain } from '../../shared/types'
+import BackupPage from './components/BackupPage'
 import DomainView from './components/DomainView'
 import CloudflarePage from './components/CloudflarePage'
 import OraclePage from './components/OraclePage'
@@ -8,7 +9,7 @@ import SetupBanner from './components/SetupBanner'
 import Settings from './components/Settings'
 import { errMsg } from './util'
 
-type View = { kind: 'domain'; id: string } | { kind: 'settings' } | { kind: 'cloudflare' } | { kind: 'scanners' } | { kind: 'oracle' } | { kind: 'welcome' }
+type View = { kind: 'domain'; id: string } | { kind: 'settings' } | { kind: 'cloudflare' } | { kind: 'scanners' } | { kind: 'oracle' } | { kind: 'backup' } | { kind: 'welcome' }
 
 export default function App(): React.JSX.Element {
   const [domains, setDomains] = useState<Domain[]>([])
@@ -77,10 +78,14 @@ export default function App(): React.JSX.Element {
         <button className={`settings-btn ${view.kind === 'settings' ? 'active' : ''}`} onClick={() => setView({ kind: 'settings' })}>
           API keys
         </button>
+        <button className={`settings-btn ${view.kind === 'backup' ? 'active' : ''}`} onClick={() => setView({ kind: 'backup' })}>
+          Backup &amp; restore
+        </button>
       </aside>
       <main className="content">
         <SetupBanner onOpenScanners={() => setView({ kind: 'scanners' })} />
         {view.kind === 'settings' && <Settings />}
+        {view.kind === 'backup' && <BackupPage onImported={() => void refresh()} />}
         {view.kind === 'scanners' && <ScannersPage />}
         {view.kind === 'oracle' && <OraclePage onOpenCloudflare={() => setView({ kind: 'cloudflare' })} />}
         {view.kind === 'cloudflare' && <CloudflarePage onChanged={() => void refresh()} />}

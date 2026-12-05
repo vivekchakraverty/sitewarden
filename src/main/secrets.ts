@@ -27,6 +27,9 @@ const KEY_META: Record<KeyName, Omit<KeyInfo, 'name' | 'isSet'>> = {
 export type InternalSecret = 'cloudflareToken' | 'agentToken' | 'alertWebhook' | 'vmToken'
 export type SecretName = KeyName | InternalSecret
 
+/** Every secret name the app knows, for settings backups. */
+export const ALL_SECRETS: SecretName[] = ['safeBrowsing', 'virusTotal', 'urlhaus', 'cloudflareToken', 'agentToken', 'alertWebhook', 'vmToken']
+
 type Stored = Partial<Record<SecretName, string>> // base64 ciphertext
 
 function path(): string {
